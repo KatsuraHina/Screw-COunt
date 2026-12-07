@@ -377,21 +377,53 @@ export function loadedDays() {
     .sort((a, b) => b.localeCompare(a));
 }
 
-// What the tab currently holds, for the shared report: the chosen day, the
-// totals it is showing, and which files they came from.
-export function getPrinterSnapshot() {
-  const files = [];
-  [state.workDate, nextDay(state.workDate)].forEach((dateKey) => {
-    LINES.forEach((line) => {
-      const loaded = fileOn(dateKey, line);
-      if (loaded) {
-        files.push(`${line} · ${dayLabel(dateKey)} · ${loaded.name}`);
-      }
-    });
+// Which days the shared report covers. Given the Charts tab's period it is
+// every day in it that has figures, so the printer stats line up with the jobs
+// beside them instead of being whatever day this tab happened to be left on.
+// A day can have figures without a file of its own — its night runs into the
+// next day's file — so each loaded day's eve is a candidate too.
+function daysInRange(startKey, endKey) {
+  const candidates = new Set();
+  loadedDays().forEach((dateKey) => {
+    candidates.add(dateKey);
+    candidates.add(shiftDay(dateKey, -1));
   });
+  return [...candidates]
+    .filter((dateKey) => dateKey && dateKey >= startKey && dateKey <= endKey)
+    .sort();
+}
+
+// What the tab holds, for the shared report: the days it covers, the totals
+// they come to, and which files they were read from. With a period from the
+// Charts tab the report follows that; without one it is the day on the tab.
+export function getPrinterSnapshot(startKey = "", endKey = "") {
+  const days =
+    startKey && endKey
+      ? daysInRange(startKey, endKey).map((dateKey) => summariseDay(dateKey, rowsFor))
+      : summariseDays(state.workDate, rowsFor);
+
+  // Only the files the figures above were actually read from, which for a
+  // day's night includes the morning of the day after it.
+  const seen = new Set();
+  const files = [];
+  days
+    .filter((day) => day.summary.grand > 0)
+    .forEach((day) => {
+      [day.dateKey, nextDay(day.dateKey)].forEach((dateKey) => {
+        LINES.forEach((line) => {
+          const loaded = fileOn(dateKey, line);
+          const label = loaded ? `${line} · ${dayLabel(dateKey)} · ${loaded.name}` : "";
+          if (label && !seen.has(label)) {
+            seen.add(label);
+            files.push(label);
+          }
+        });
+      });
+    });
+
   return {
     workDate: state.workDate,
-    days: summariseDays(state.workDate, rowsFor),
+    days,
     // The workbook follows the picker, so the sheet reads like the tab did.
     shift: state.shift,
     files
@@ -420,6 +452,17 @@ const fmt = (metres) =>
   metres.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
 // The day after the chosen one, as YYYY-MM-DD — where the night shift finishes.
+export function shiftDay(dateKey, delta) {
+  const match = String(dateKey ?? "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) {
+    return "";
+  }
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  date.setDate(date.getDate() + delta);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 export function nextDay(dateKey) {
   const match = String(dateKey ?? "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) {

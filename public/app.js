@@ -1906,7 +1906,7 @@ async function handleExportReport() {
       },
       jobs: getFilteredWorkerHistoryJobs(),
       workers: state.workers,
-      printer: getPrinterSnapshot(),
+      printer: getPrinterSnapshot(startKey, endKey),
       steelBay,
       stock
     });
