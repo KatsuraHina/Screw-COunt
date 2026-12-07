@@ -5,6 +5,9 @@
 // no deflate implementation is needed — the files here are a few hundred KB at
 // worst and go straight into Excel, Google Sheets or Numbers.
 
+import { chartXml, drawingRels, drawingXml } from "./xlsx-chart.js";
+import { columnName, escapeXml } from "./xlsx-xml.js";
+
 // --- ZIP --------------------------------------------------------------------
 
 const CRC_TABLE = (() => {
@@ -103,25 +106,8 @@ export function zipStore(entries, now = new Date()) {
 
 // --- Workbook ---------------------------------------------------------------
 
-const escapeXml = (value) =>
-  String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;")
-    // Control characters are not valid in XML at all and would break the file.
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
 
-export function columnName(index) {
-  let name = "";
-  let n = index;
-  while (n >= 0) {
-    name = String.fromCharCode(65 + (n % 26)) + name;
-    n = Math.floor(n / 26) - 1;
-  }
-  return name;
-}
+export { columnName };
 
 // Excel counts days from 1899-12-30. Built from the date parts so a sheet
 // written at 11pm doesn't land on the next day in another time zone.
@@ -269,13 +255,16 @@ function sheetXml(sheet) {
 
   return (
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"` +
+    ` xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
     // The header row stays put while the reader scrolls.
     (sheet.freezeHeader === false
       ? ""
       : `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`) +
     cols +
     `<sheetData>${rows}</sheetData>` +
+    // The drawing holds the sheet's charts, and comes last in the schema.
+    ((sheet.charts || []).length > 0 ? `<drawing r:id="rId1"/>` : "") +
     `</worksheet>`
   );
 }
@@ -339,6 +328,24 @@ export function buildXlsx(sheets, now = new Date()) {
   const taken = new Set();
   const named = sheets.map((sheet) => ({ ...sheet, name: safeSheetName(sheet.name, taken) }));
 
+  // Drawings and charts are numbered across the whole workbook, so two sheets
+  // with charts can't collide on a part name.
+  let chartNumber = 1;
+  const drawings = named
+    .map((sheet, sheetIndex) => ({ sheet, sheetIndex }))
+    .filter(({ sheet }) => (sheet.charts || []).length > 0)
+    .map(({ sheet, sheetIndex }, drawingIndex) => {
+      const firstChart = chartNumber;
+      chartNumber += sheet.charts.length;
+      return {
+        sheetIndex,
+        sheetName: sheet.name,
+        number: drawingIndex + 1,
+        firstChart,
+        charts: sheet.charts
+      };
+    });
+
   const entries = [
     {
       name: "[Content_Types].xml",
@@ -353,6 +360,18 @@ export function buildXlsx(sheets, now = new Date()) {
             .map(
               (_, index) =>
                 `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+            )
+            .join("") +
+          drawings
+            .map(
+              (drawing) =>
+                `<Override PartName="/xl/drawings/drawing${drawing.number}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>` +
+                drawing.charts
+                  .map(
+                    (_, index) =>
+                      `<Override PartName="/xl/charts/chart${drawing.firstChart + index}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`
+                  )
+                  .join("")
             )
             .join("") +
           `</Types>`
@@ -401,7 +420,32 @@ export function buildXlsx(sheets, now = new Date()) {
     ...named.map((sheet, index) => ({
       name: `xl/worksheets/sheet${index + 1}.xml`,
       data: utf8(sheetXml(sheet))
-    }))
+    })),
+    // A sheet with charts gains a rels file pointing at its drawing, the
+    // drawing itself, its own rels, and one part per chart.
+    ...drawings.flatMap((drawing) => [
+      {
+        name: `xl/worksheets/_rels/sheet${drawing.sheetIndex + 1}.xml.rels`,
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+            `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+            `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${drawing.number}.xml"/>` +
+            `</Relationships>`
+        )
+      },
+      {
+        name: `xl/drawings/drawing${drawing.number}.xml`,
+        data: utf8(drawingXml(drawing.charts))
+      },
+      {
+        name: `xl/drawings/_rels/drawing${drawing.number}.xml.rels`,
+        data: utf8(drawingRels(drawing.charts, drawing.firstChart))
+      },
+      ...drawing.charts.map((chart, index) => ({
+        name: `xl/charts/chart${drawing.firstChart + index}.xml`,
+        data: utf8(chartXml(drawing.sheetName, chart))
+      }))
+    ])
   ];
 
   return zipStore(entries, now);

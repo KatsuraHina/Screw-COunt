@@ -5,6 +5,7 @@
 // be checked without a browser.
 
 import { ALL_SHIFTS, SHIFT_BANDS, narrowSummary } from "./printer-stats.js";
+import { SERIES_COLOURS } from "./xlsx-chart.js";
 import { downloadXlsx } from "./xlsx.js";
 
 const SHIFT_LABELS = { morning: "Morning", afternoon: "Afternoon", night: "Night" };
@@ -184,6 +185,45 @@ const printerDays = (printer) => {
     .map((day) => ({ ...day, byLine: day.byLine.filter((entry) => entry.summary.grand > 0) }));
 };
 
+// A short day label for a chart's category axis. The detail tables below keep
+// real dates; a chart wants something readable along the bottom.
+function shortDay(dayKey) {
+  const [year, month, day] = String(dayKey ?? "").split("-").map(Number);
+  if (!year || !month || !day) {
+    return String(dayKey ?? "");
+  }
+  return new Date(year, month - 1, day).toLocaleDateString("en-AU", {
+    weekday: "short",
+    day: "numeric",
+    month: "short"
+  });
+}
+
+// Add up one of a day's tables (operators, or lines) across every day on the
+// sheet, so the period can be read in one table instead of day by day.
+function totalUp(days, which) {
+  const byName = new Map();
+  days.forEach((day) => {
+    (day.summary?.[which] || []).forEach((row) => {
+      if (!byName.has(row.name)) {
+        byName.set(row.name, {
+          name: row.name,
+          values: row.values.map(() => 0),
+          unsplit: 0,
+          total: 0
+        });
+      }
+      const into = byName.get(row.name);
+      row.values.forEach((value, index) => {
+        into.values[index] += value;
+      });
+      into.unsplit += row.unsplit ?? 0;
+      into.total += row.total;
+    });
+  });
+  return [...byName.values()];
+}
+
 // The shift the printer figures were taken under, for the heading that says so.
 const printerShiftLabel = (printer) =>
   SHIFT_BANDS.find((band) => band.key === printer?.shift)?.label ?? "";
@@ -213,6 +253,104 @@ function printerSheet(printer) {
     rows.push([`${shiftLabel} shift only`]);
   }
 
+  // --- the period at a glance, and the charts drawn from it ----------------
+  //
+  // The day-by-day blocks further down are the detail; nobody can read a month
+  // of them. These three tables put the same figures in one place, and each
+  // one is what a chart beside it is plotted from — so the picture and the
+  // numbers can never disagree.
+  const charts = [];
+  const bandsOn = days[0].summary.bands || SHIFT_BANDS;
+  const anySplit = days.some((day) => (day.summary.unsplitTotal ?? 0) > 0);
+  // Metres a daily file never broke into shifts get a column and a band of
+  // their own, so a stacked bar still comes to the day's total.
+  const columns = [...bandsOn.map((band) => band.label), ...(anySplit ? ["Not split"] : [])];
+  const colourFor = (label) =>
+    SERIES_COLOURS[String(label).toLowerCase()] ?? SERIES_COLOURS.unsplit;
+
+  const figures = (entry) => [
+    ...entry.values,
+    ...(anySplit ? [entry.unsplit ?? 0] : []),
+    entry.total
+  ];
+
+  // Lays out one summary table and hands back where its numbers landed, so a
+  // chart can point at them.
+  const summaryTable = (title, firstHeading, entries) => {
+    if (rows.length > 0) {
+      rows.push([]);
+    }
+    bold.push(rows.length);
+    bands.push(rows.length);
+    rows.push([title]);
+    const headRow = rows.length;
+    bold.push(headRow);
+    heads.push(headRow);
+    rows.push([firstHeading, ...columns, "Total"]);
+    const firstRow = rows.length;
+    entries.forEach((entry) => rows.push([entry.name, ...figures(entry)]));
+    const lastRow = rows.length - 1;
+    return { headRow, firstRow, lastRow };
+  };
+
+  // The three sit one under another in a band of rows kept clear for them,
+  // right below the tables they are drawn from — where someone scrolling the
+  // sheet will actually meet them, rather than parked off to the right.
+  // Four columns is narrow in cells but wide on the page, these columns being
+  // sized for job numbers and item names — and it fits a printed page.
+  const CHART_SIZE = { cols: 4, rows: 18 };
+  const pending = [];
+  const plot = (title, at, kind) => {
+    if (at.lastRow >= at.firstRow) {
+      pending.push({ title, at, kind });
+    }
+  };
+
+  const perDay = summaryTable(
+    "Metres run per day",
+    "Day",
+    days.map((day) => ({
+      name: shortDay(day.dateKey),
+      values: day.summary.shiftTotals,
+      unsplit: day.summary.unsplitTotal ?? 0,
+      total: day.summary.grand
+    }))
+  );
+  plot("Metres run per day", perDay, "col");
+
+  const perLine = summaryTable("Metres run per line", "Line",
+    totalUp(days, "lines").sort((a, b) => a.name.localeCompare(b.name)));
+  plot("Metres run per line", perLine, "col");
+
+  const perOperator = summaryTable("Metres run per operator", "Operator",
+    totalUp(days, "operators").sort((a, b) => b.total - a.total));
+  // Names are long, so the operators lie on their side where they have room.
+  plot("Metres run per operator", perOperator, "bar");
+
+  if (pending.length > 0) {
+    rows.push([]);
+    const anchorRow = rows.length;
+    // Blank rows the charts sit on, so nothing below is covered up.
+    for (let i = 0; i < pending.length * (CHART_SIZE.rows + 1); i += 1) {
+      rows.push([]);
+    }
+    pending.forEach(({ title, at, kind }, index) => {
+      charts.push({
+        title,
+        kind,
+        stacked: columns.length > 1,
+        anchor: { col: 0, row: anchorRow + index * (CHART_SIZE.rows + 1) },
+        size: CHART_SIZE,
+        cats: { col: 0, from: at.firstRow, to: at.lastRow },
+        series: columns.map((label, column) => ({
+          name: { col: column + 1, row: at.headRow },
+          values: { col: column + 1, from: at.firstRow, to: at.lastRow },
+          colour: columns.length > 1 ? colourFor(label) : SERIES_COLOURS.single
+        }))
+      });
+    });
+  }
+
   // A blank line between tables, but not between a day's heading and the
   // first table under it.
   let underHeading = false;
@@ -239,6 +377,13 @@ function printerSheet(printer) {
       totalsRow.grand
     ]);
   };
+
+  if (days.length > 0) {
+    rows.push([]);
+    bold.push(rows.length);
+    heads.push(rows.length);
+    rows.push(["Day by day, line by line"]);
+  }
 
   days.forEach((day) => {
     if (rows.length > 0) {
@@ -287,7 +432,17 @@ function printerSheet(printer) {
     printer.files.slice(1).forEach((file) => rows.push(["", file]));
   }
 
-  return { name: "Printer stats", key: "printer", rows, boldRows: bold, headRows: heads, bandRows: bands };
+  return {
+    name: "Printer stats",
+    key: "printer",
+    rows,
+    boldRows: bold,
+    headRows: heads,
+    bandRows: bands,
+    // Rows here are counted from the start of this section; buildReport moves
+    // them to where the section lands on the sheet.
+    charts
+  };
 }
 
 function steelBaySheet(sheets) {
@@ -556,6 +711,7 @@ export function buildReport(data) {
 
   const rows = [];
   const boldRows = [];
+  const charts = [];
   // Which rows are coloured, and how: a section heading sits on its strong
   // colour, its table headers on the pale one.
   const rowStyles = {};
@@ -577,10 +733,24 @@ export function buildReport(data) {
     (section.headRows || []).forEach((row) => {
       rowStyles[offset + row] = `head:${section.key}`;
     });
+    // A section's charts point at its own rows, which only now have a place on
+    // the sheet — so every row in them moves by the same offset.
+    (section.charts || []).forEach((chart) => {
+      charts.push({
+        ...chart,
+        anchor: { ...chart.anchor, row: chart.anchor.row + offset },
+        cats: { ...chart.cats, from: chart.cats.from + offset, to: chart.cats.to + offset },
+        series: chart.series.map((series) => ({
+          ...series,
+          name: { ...series.name, row: series.name.row + offset },
+          values: { ...series.values, from: series.values.from + offset, to: series.values.to + offset }
+        }))
+      });
+    });
     section.rows.forEach((row) => rows.push(row));
   });
 
-  return [{ name: "BBS Count", rows, boldRows, rowStyles, freezeHeader: false }];
+  return [{ name: "BBS Count", rows, boldRows, rowStyles, charts, freezeHeader: false }];
 }
 
 export function reportFilename(generatedKey) {
