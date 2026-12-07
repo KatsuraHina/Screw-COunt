@@ -180,7 +180,7 @@ const printerDays = (printer) => {
         summary: narrowSummary(entry.summary, shift)
       }))
     }))
-    .filter((day) => day.summary.grand > 0)
+    .filter((day) => day.summary.grand > 0 || day.summary.heldBack > 0)
     .map((day) => ({ ...day, byLine: day.byLine.filter((entry) => entry.summary.grand > 0) }));
 };
 
@@ -224,9 +224,20 @@ function printerSheet(printer) {
     bold.push(rows.length);
     heads.push(rows.length);
     rows.push([title, ...totalsRow.bands.map((band) => band.label), "Total"]);
-    entries.forEach((entry) => rows.push([entry.name, ...entry.values, entry.total]));
+    // A row carrying metres that belong to no shift can't put a nil in a shift
+    // column: blank says "not known from this file", where 0 would say "ran
+    // none that shift". A row with every metre placed keeps its honest zeroes.
+    const cells = (values, unsplit) =>
+      values.map((value) => (value === 0 && unsplit > 0 ? "" : value));
+    entries.forEach((entry) =>
+      rows.push([entry.name, ...cells(entry.values, entry.unsplit ?? 0), entry.total])
+    );
     bold.push(rows.length);
-    rows.push([totalsLabel, ...totalsRow.shiftTotals, totalsRow.grand]);
+    rows.push([
+      totalsLabel,
+      ...cells(totalsRow.shiftTotals, totalsRow.unsplitTotal ?? 0),
+      totalsRow.grand
+    ]);
   };
 
   days.forEach((day) => {
@@ -235,11 +246,22 @@ function printerSheet(printer) {
     }
     bold.push(rows.length);
     bands.push(rows.length);
-    rows.push([
-      day.dateKey ? { date: day.dateKey } : "Day",
-      // Only a night that is actually on the sheet can be a short one.
-      day.partialNight && nightShowing ? "night to midnight only" : ""
-    ]);
+    // What the reader has to know about this day before reading its figures:
+    // a night that stops at midnight, and metres that came from a daily file
+    // and so sit in the Total with the shift columns empty.
+    const caveats = [];
+    if (day.partialNight && nightShowing) {
+      caveats.push("night to midnight only");
+    }
+    if (day.summary.unsplitTotal > 0) {
+      caveats.push(
+        `${day.summary.dayTotalLines.join(", ")} from a daily file — day totals, no shift split`
+      );
+    }
+    if (day.summary.heldBack > 0) {
+      caveats.push(`${day.summary.heldBack.toFixed(2)} m from a daily file is not on any shift`);
+    }
+    rows.push([day.dateKey ? { date: day.dateKey } : "Day", caveats.join("; ")]);
     underHeading = true;
 
     // Each roll former on its own, with the operators who ran it.

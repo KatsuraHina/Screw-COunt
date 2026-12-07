@@ -30,11 +30,11 @@ export const ALL_SHIFTS = "all";
 export function narrowSummary(summary, shiftKey) {
   const index = SHIFT_BANDS.findIndex((band) => band.key === shiftKey);
   if (index < 0) {
-    return { ...summary, bands: SHIFT_BANDS };
+    return { ...summary, bands: SHIFT_BANDS, heldBack: 0 };
   }
   const pick = (rows) =>
     rows
-      .map((row) => ({ name: row.name, values: [row.values[index]], total: row.values[index] }))
+      .map((row) => ({ name: row.name, values: [row.values[index]], unsplit: 0, total: row.values[index] }))
       .filter((row) => row.total > 0);
   return {
     operators: pick(summary.operators).sort((a, b) => b.total - a.total),
@@ -42,6 +42,11 @@ export function narrowSummary(summary, shiftKey) {
     lines: pick(summary.lines).sort((a, b) => a.name.localeCompare(b.name)),
     shiftTotals: [summary.shiftTotals[index]],
     grand: summary.shiftTotals[index],
+    unsplitTotal: 0,
+    dayTotalLines: [],
+    // Metres from a day-total file belong to no shift, so a shift view leaves
+    // them out. Saying how many keeps the figure from looking like a loss.
+    heldBack: summary.unsplitTotal ?? 0,
     bands: [SHIFT_BANDS[index]]
   };
 }
@@ -114,6 +119,56 @@ export function hourFromBand(value) {
   return hour >= 0 && hour <= 23 ? hour : null;
 }
 
+const MONTHS = [
+  "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
+];
+
+// A date out of a report cell, as a YYYY-MM-DD key, or null when the cell
+// isn't one. Numeric forms are read day first (1/12/2026 is the 1st of
+// December), which is how dates are written here — so a file is always worth
+// a glance at the days it says it filled, which the upload message lists.
+export function dateFromCell(value) {
+  const text = String(value ?? "").trim();
+  if (!text) {
+    return null;
+  }
+  const pad = (n) => String(n).padStart(2, "0");
+  const key = (year, month, day) => {
+    if (month < 1 || month > 12 || day < 1 || day > 31) {
+      return null;
+    }
+    const date = new Date(year, month - 1, day);
+    // Rejects the 31st of a 30-day month rather than rolling it into the next.
+    return date.getMonth() === month - 1 && date.getDate() === day
+      ? `${date.getFullYear()}-${pad(month)}-${pad(day)}`
+      : null;
+  };
+
+  const iso = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (iso) {
+    return key(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  }
+
+  const dmy = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+  if (dmy) {
+    const year = Number(dmy[3]);
+    return key(year < 100 ? 2000 + year : year, Number(dmy[2]), Number(dmy[1]));
+  }
+
+  // "1 Dec 2026", "Dec 1 2026", "1 December 2026" — commas and ordinals and all.
+  const named = text
+    .toLowerCase()
+    .replace(/(\d)(st|nd|rd|th)\b/g, "$1")
+    .match(/^(?:\w+,\s*)?(?:(\d{1,2})\s+([a-z]+)|([a-z]+)\s+(\d{1,2}))[\s,]+(\d{4})$/);
+  if (named) {
+    const month = MONTHS.indexOf((named[2] ?? named[3]).slice(0, 3));
+    if (month >= 0) {
+      return key(Number(named[5]), month + 1, Number(named[1] ?? named[4]));
+    }
+  }
+  return null;
+}
+
 // Operator names come through with doubled spaces ("Pema  Wangchuk"), which
 // would otherwise split one person into two.
 export function tidyName(value) {
@@ -129,26 +184,39 @@ export function parseMetersCsv(text) {
   }
 
   const header = splitCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
-  const hourAt = header.findIndex((h) => h === "column name" || h === "hour");
+  // The hourly export calls its first column "Column Name" and fills it with
+  // hour bands; a weekly one puts a date there, or in a column of its own.
+  const bandAt = header.findIndex((h) => h === "column name" || h === "hour");
+  const dateAt = header.findIndex((h) => h === "date" || h === "day" || h === "shiftdate");
   const metresAt = header.findIndex((h) => h === "metersrun" || h === "metresrun");
   const operatorAt = header.findIndex((h) => h === "operator");
   const formerAt = header.findIndex((h) => h === "rollformer");
 
-  if (hourAt < 0 || metresAt < 0 || operatorAt < 0) {
-    throw new Error("Expected a header with Column Name, MetersRun and Operator.");
+  if ((bandAt < 0 && dateAt < 0) || metresAt < 0 || operatorAt < 0) {
+    throw new Error("Expected a header with Column Name (or Date), MetersRun and Operator.");
   }
 
   const rows = [];
   lines.slice(1).forEach((line) => {
     const cells = splitCsvLine(line);
-    const hour = hourFromBand(cells[hourAt]);
     const metres = Number(String(cells[metresAt] ?? "").trim());
     const operator = tidyName(cells[operatorAt]);
-    if (hour === null || !Number.isFinite(metres) || !operator) {
+    if (!Number.isFinite(metres) || !operator) {
+      return;
+    }
+    // One cell can hold either; an hour band wins, since "0-1" is never a date.
+    const hour = bandAt >= 0 ? hourFromBand(cells[bandAt]) : null;
+    const dateKey =
+      (dateAt >= 0 ? dateFromCell(cells[dateAt]) : null) ||
+      (hour === null && bandAt >= 0 ? dateFromCell(cells[bandAt]) : null);
+    if (hour === null && !dateKey) {
       return;
     }
     rows.push({
-      hour,
+      // A row with an hour can be placed in a shift; one with only a date
+      // can't, and is carried as that day's total instead.
+      ...(hour === null ? {} : { hour }),
+      ...(dateKey ? { dateKey } : {}),
       metres,
       operator,
       rollFormer: formerAt >= 0 ? tidyName(cells[formerAt]) : ""
@@ -156,10 +224,14 @@ export function parseMetersCsv(text) {
   });
 
   if (rows.length === 0) {
-    throw new Error("No hourly rows could be read from that file.");
+    throw new Error("No hourly or daily rows could be read from that file.");
   }
   return rows;
 }
+
+// A row the file dated but didn't give an hour for: it belongs to a day, but
+// to no shift within it.
+export const isDayTotalRow = (row) => row && row.dateKey && !Number.isInteger(row.hour);
 
 // Roll the loaded files up into per-operator and per-line totals for each shift.
 // `files` is { E1: { day: rows|null, next: rows|null }, … }.
@@ -167,9 +239,15 @@ export function summarise(files) {
   const operators = new Map();
   const lines = new Map();
   const shiftTotals = new Map(SHIFT_BANDS.map((s) => [s.key, 0]));
+  // Metres from a file that gave a day but no hour: they count towards the day
+  // and whoever ran them, but there is no honest way to put them in a shift.
+  const unsplitBy = { operators: new Map(), lines: new Map() };
+  let unsplitTotal = 0;
+  const dayTotalLines = new Set();
   let grand = 0;
 
   const blankShifts = () => new Map(SHIFT_BANDS.map((s) => [s.key, 0]));
+  const bump = (map, key, amount) => map.set(key, (map.get(key) ?? 0) + amount);
 
   LINES.forEach((line) => {
     const slots = files[line] || {};
@@ -182,6 +260,25 @@ export function summarise(files) {
         return;
       }
       rows.forEach((row) => {
+        if (isDayTotalRow(row)) {
+          // Already filed under the day the file named, so it is only ever
+          // this day's — never the tail of the night before it.
+          if (fromNextDay) {
+            return;
+          }
+          if (!operators.has(row.operator)) {
+            operators.set(row.operator, blankShifts());
+          }
+          if (!lines.has(line)) {
+            lines.set(line, blankShifts());
+          }
+          bump(unsplitBy.operators, row.operator, row.metres);
+          bump(unsplitBy.lines, line, row.metres);
+          dayTotalLines.add(line);
+          unsplitTotal += row.metres;
+          grand += row.metres;
+          return;
+        }
         const shift = shiftForHour(row.hour, fromNextDay);
         if (!shift) {
           return;
@@ -200,19 +297,28 @@ export function summarise(files) {
     });
   });
 
-  const toRows = (map) =>
+  const toRows = (map, unsplitMap) =>
     [...map.entries()]
       .map(([name, shifts]) => {
         const values = SHIFT_BANDS.map((s) => shifts.get(s.key));
-        return { name, values, total: values.reduce((a, b) => a + b, 0) };
+        const unsplit = unsplitMap.get(name) ?? 0;
+        return {
+          name,
+          values,
+          unsplit,
+          total: values.reduce((a, b) => a + b, 0) + unsplit
+        };
       })
       // Biggest producer first — who did what is the point of the table.
       .sort((a, b) => b.total - a.total);
 
   return {
-    operators: toRows(operators),
-    lines: toRows(lines).sort((a, b) => a.name.localeCompare(b.name)),
+    operators: toRows(operators, unsplitBy.operators),
+    lines: toRows(lines, unsplitBy.lines).sort((a, b) => a.name.localeCompare(b.name)),
     shiftTotals: SHIFT_BANDS.map((s) => shiftTotals.get(s.key)),
+    // What came from day-total files, and which lines they were.
+    unsplitTotal,
+    dayTotalLines: [...dayTotalLines].sort(),
     grand
   };
 }
@@ -495,6 +601,41 @@ async function loadFile(file, line, dateKey) {
   }
   try {
     const rows = parseMetersCsv(await file.text());
+    const dated = rows.filter((row) => row.dateKey);
+
+    // A weekly file says which day each figure belongs to, so it fills those
+    // days itself and the slot it was dropped on doesn't come into it.
+    if (dated.length > 0) {
+      const byDay = new Map();
+      dated.forEach((row) => {
+        if (!byDay.has(row.dateKey)) {
+          byDay.set(row.dateKey, []);
+        }
+        byDay.get(row.dateKey).push(row);
+      });
+      const days = [...byDay.keys()].sort();
+      days.forEach((key) => setFile(key, line, { name: file.name, rows: byDay.get(key) }));
+      // Land on the last day it filled, so its figures are on screen rather
+      // than whichever day the tab happened to be showing.
+      state.workDate = days[days.length - 1];
+      persist();
+      renderPrinterStats();
+
+      const noHours = dated.every((row) => !Number.isInteger(row.hour));
+      const span =
+        days.length === 1
+          ? dayLabel(days[0])
+          : `${dayLabel(days[0])} to ${dayLabel(days[days.length - 1])}`;
+      setStatus(
+        `${line} · ${file.name}: ${days.length} day${days.length === 1 ? "" : "s"}, ${span}.` +
+          (noHours
+            ? " Day totals only — the file has no hours, so these can't be split by shift."
+            : ""),
+        "success"
+      );
+      return;
+    }
+
     setFile(dateKey, line, { name: file.name, rows });
     persist();
     renderPrinterStats();
@@ -598,7 +739,7 @@ function table(caption, rows, firstHeading, totals, grand, bands) {
   const foot =
     `<tr class="is-foot"><td>All</td>` +
     totals.map((v) => `<td>${v > 0 ? fmt(v) : "—"}</td>`).join("") +
-    `<td class="is-total">${fmt(grand)}</td></tr>`;
+    `<td class="is-total">${grand > 0 ? fmt(grand) : "—"}</td></tr>`;
 
   return (
     `<div class="stats-block">` +
@@ -626,8 +767,9 @@ function renderResults() {
   const showing = days
     .map((day) => ({ ...day, summary: narrowSummary(day.summary, state.shift) }))
     // With a shift picked, a day that ran nothing on it drops out entirely
-    // rather than showing an empty table.
-    .filter((day) => day.summary.grand > 0);
+    // rather than showing an empty table — unless it has metres that belong to
+    // no shift, which still need saying.
+    .filter((day) => day.summary.grand > 0 || day.summary.heldBack > 0);
 
   if (showing.length === 0) {
     const picked = shiftName(state.shift);
@@ -650,12 +792,25 @@ function renderResults() {
   elements.printerResults.innerHTML = showing
     .map(({ dateKey, partialNight, summary }) => {
       const heading = dayLabel(dateKey);
+      // A weekly file gives a day but no hour, so those metres sit in the
+      // Total and the shift columns stay empty. Said plainly, because an empty
+      // shift column otherwise reads as "nothing ran".
+      const dayTotals = summary.unsplitTotal > 0
+        ? `<span>${escapeHtml(summary.dayTotalLines.join(", "))} came from a daily file — ` +
+          `day totals only, no hours to split by shift</span>`
+        : "";
+      // Metres held out of a shift view because they belong to no shift.
+      const held = summary.heldBack > 0
+        ? `<span>${fmt(summary.heldBack)} m from a daily file isn't shown on a single shift</span>`
+        : "";
       return (
         `<section class="day-block">` +
         `<h3 class="day-block-title">${escapeHtml(heading)}` +
         // Its night can't be finished without the following day's file, so the
         // figure is only the evening half and must not read as a full night.
         (partialNight && nightShowing ? `<span>night to midnight only</span>` : "") +
+        dayTotals +
+        held +
         `</h3>` +
         table("Metres per operator", summary.operators, "Operator", summary.shiftTotals, summary.grand, summary.bands) +
         table("Metres per line", summary.lines, "Line", summary.shiftTotals, summary.grand, summary.bands) +
