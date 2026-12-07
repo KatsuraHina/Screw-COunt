@@ -115,33 +115,28 @@
         </div>
 
         <div class="field">
-          <label id="shiftLabel">Shift</label>
-          <div class="segmented" id="shiftToggle" role="group" aria-labelledby="shiftLabel">
-            <button type="button" class="segmented-option" data-shift="night">🌙 Night</button>
-            <button type="button" class="segmented-option" data-shift="morning">🌅 Morning</button>
-            <button type="button" class="segmented-option" data-shift="afternoon">☀️ Afternoon</button>
-          </div>
-        </div>
-
-        <div class="field worker-field hidden" id="workerField">
-          <label>Workers on this job</label>
-          <details class="worker-picker" id="workerPicker">
-            <summary id="workerPickerSummary">No workers selected</summary>
-            <div class="worker-picker-body">
-              <div id="workerPickerCrews" class="worker-picker-crews" hidden></div>
-              <input id="workerPickerSearch" class="worker-picker-search" type="search" placeholder="Search workers…" autocomplete="off">
-              <div id="workerPickerOptions"></div>
-            </div>
-          </details>
-        </div>
-
-        <div class="field">
           <label for="workDate">Work date</label>
           <div class="segmented" id="dateModeToggle" role="group" aria-label="Work date mode">
             <button type="button" class="segmented-option" data-date-mode="auto">Auto</button>
             <button type="button" class="segmented-option" data-date-mode="manual">Manual</button>
           </div>
           <input id="workDate" type="date">
+        </div>
+
+        <div class="field truss-import hidden" id="trussImport">
+          <label id="importLabel">Import truss list (PDF)</label>
+          <div class="dropzone" id="trussDropzone" tabindex="0" role="button" aria-label="Import PDF">
+            <input id="trussFileInput" type="file" accept="application/pdf" hidden>
+            <p class="dropzone-text">Drag a PDF here, or tap to choose.</p>
+          </div>
+          <p id="trussImportStatus" class="hint"></p>
+
+          <div class="import-library hidden" id="importLibrary">
+            <div class="import-library-head">
+              <strong>Preloaded jobs</strong>
+            </div>
+            <ul id="importLibraryList" class="import-library-list"></ul>
+          </div>
         </div>
 
         <div class="field">
@@ -176,6 +171,15 @@
           </select>
         </div>
 
+        <div class="field">
+          <label id="shiftLabel">Shift</label>
+          <div class="segmented" id="shiftToggle" role="group" aria-labelledby="shiftLabel">
+            <button type="button" class="segmented-option" data-shift="night">🌙 Night</button>
+            <button type="button" class="segmented-option" data-shift="morning">🌅 Morning</button>
+            <button type="button" class="segmented-option" data-shift="afternoon">☀️ Afternoon</button>
+          </div>
+        </div>
+
         <div class="field-grid">
           <div class="field">
             <label for="startTime">Start time</label>
@@ -204,32 +208,45 @@
             <input id="strapEnd" type="text" inputmode="numeric" placeholder="e.g. 2:00" autocomplete="off">
           </div>
         </div>
-        <div class="field truss-import hidden" id="trussImport">
-          <label id="importLabel">Import truss list (PDF)</label>
-          <div class="dropzone" id="trussDropzone" tabindex="0" role="button" aria-label="Import PDF">
-            <input id="trussFileInput" type="file" accept="application/pdf" hidden>
-            <p class="dropzone-text">Drag a PDF here, or tap to choose.</p>
-          </div>
-          <p id="trussImportStatus" class="hint"></p>
+        <div class="field">
+          <div class="breaks-title">Breaks</div>
+          <div class="breaks">
+            <label class="break-option" for="break15">
+              <input id="break15" type="checkbox">
+              <span>15 minute break</span>
+            </label>
 
-          <div class="import-library hidden" id="importLibrary">
-            <div class="import-library-head">
-              <strong>Preloaded jobs</strong>
-            </div>
-            <ul id="importLibraryList" class="import-library-list"></ul>
+            <label class="break-option" for="break24">
+              <input id="break24" type="checkbox">
+              <span>24 minute break</span>
+            </label>
           </div>
+        </div>
 
-          <div class="truss-list-wrap hidden" id="trussListWrap">
-            <div class="truss-list-head">
-              <strong id="trussSelectedSummary">0 of 0 ticked</strong>
-              <div class="truss-list-head-actions">
-                <button id="trussTickAllButton" type="button" class="entry-action">Tick all</button>
-                <button id="trussClearButton" type="button" class="entry-remove">Clear</button>
-              </div>
+        <div class="field worker-field hidden" id="workerField">
+          <label>Workers on this job</label>
+          <details class="worker-picker" id="workerPicker">
+            <summary id="workerPickerSummary">No workers selected</summary>
+            <div class="worker-picker-body">
+              <div id="workerPickerCrews" class="worker-picker-crews" hidden></div>
+              <input id="workerPickerSearch" class="worker-picker-search" type="search" placeholder="Search workers…" autocomplete="off">
+              <div id="workerPickerOptions"></div>
             </div>
-            <div class="entries-scroll">
-              <ul id="trussList" class="truss-list"></ul>
+          </details>
+        </div>
+
+        <!-- What got done: the imported list to tick off, and the count box. -->
+        <div class="truss-list-wrap hidden" id="trussListWrap">
+          <label id="trussListLabel">Jobs done</label>
+          <div class="truss-list-head">
+            <strong id="trussSelectedSummary">0 of 0 ticked</strong>
+            <div class="truss-list-head-actions">
+              <button id="trussTickAllButton" type="button" class="entry-action">Tick all</button>
+              <button id="trussClearButton" type="button" class="entry-remove">Clear</button>
             </div>
+          </div>
+          <div class="entries-scroll">
+            <ul id="trussList" class="truss-list"></ul>
           </div>
         </div>
 
@@ -246,21 +263,6 @@
           <div class="form-alert hidden" id="formAlert" role="alert" aria-live="assertive">
             <span class="form-alert-icon" id="formAlertIcon" aria-hidden="true">⚠</span>
             <span id="formAlertText"></span>
-          </div>
-        </div>
-
-        <div class="field">
-          <div class="breaks-title">Breaks</div>
-          <div class="breaks">
-            <label class="break-option" for="break15">
-              <input id="break15" type="checkbox">
-              <span>15 minute break</span>
-            </label>
-
-            <label class="break-option" for="break24">
-              <input id="break24" type="checkbox">
-              <span>24 minute break</span>
-            </label>
           </div>
         </div>
       </div>
